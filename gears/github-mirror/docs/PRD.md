@@ -217,7 +217,7 @@ A full local mirror that synchronizes incrementally with GitHub, serves a GitHub
 - Git repository cloning or source-code analysis
 - GitHub App authentication (PAT-only for v1.0)
 - GitHub mirror sync workers scalability across nodes
-- Non-GitHub forges (GitLab, Bitbucket, Gitea)
+- Non-GitHub forges other than GitLab (Bitbucket, Gitea). GitLab is proposed in [ADR-0001](ADR/0001-cpt-cf-github-mirror-adr-forge-provider-port.md) (#6148)
 - Dedicated people/user collection via user-profile endpoints (deferred; v1.0 derives contributors from synchronized entities only)
 - GitHub webhook ingestion or real-time event streaming (future consideration)
 - Web UI or built-in dashboard (consumers build dashboards on the mirror API)
