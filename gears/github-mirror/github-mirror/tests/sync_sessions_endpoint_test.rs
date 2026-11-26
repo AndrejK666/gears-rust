@@ -9,6 +9,7 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use chrono::Utc;
 use github_mirror::api::rest::routes::{ConcreteService, register_routes};
+use github_mirror::domain::forge::RepoOrigin;
 use github_mirror::domain::ports::github::{FetchedRepository, ListingCompleteness};
 use github_mirror::domain::repo::{
     ActiveSyncRepository, RepoRecord, RepoRunStatus, RepoSyncStatusRecord,
@@ -462,6 +463,7 @@ async fn sessions_and_run_statuses_page_past_the_first_page() {
                     last_session_id: Some(id),
                     last_synced_at: None,
                     credential_key: None,
+                    origin: RepoOrigin::github("https://api.github.com"),
                 },
             )
             .await

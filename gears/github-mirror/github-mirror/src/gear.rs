@@ -21,7 +21,9 @@ use crate::api::rest::routes;
 use crate::config::{GithubMirrorConfig, GithubTokenSecret};
 use crate::domain::error::DomainError;
 use crate::domain::local_client::LocalClient;
-use crate::domain::ports::github::GithubPort;
+use crate::domain::ports::cache_admin::CacheAdminPort;
+use crate::domain::ports::github::ForgePort;
+use crate::domain::ports::quota::QuotaPort;
 use crate::domain::service::{ACTIVE_SYNC_TOUCH_EVERY, SWEEP_AGAIN_AFTER, Service, ServiceConfig};
 use crate::domain::sync::SyncPoolRunner;
 use crate::infra::github::cache::HttpCache;
@@ -198,7 +200,12 @@ impl Gear for GithubMirrorGear {
         if let Some(secret) = cfg.github_token_secret {
             client.set_token_source(Arc::new(CredstoreToken::new(ctx, secret)?))?;
         }
-        let github: Arc<dyn GithubPort> = Arc::new(client);
+        // One client answers the forge port, the cache administration and
+        // GitHub's quota pools.
+        let client = Arc::new(client);
+        let github = Arc::clone(&client) as Arc<dyn ForgePort>;
+        let cache_admin = Arc::clone(&client) as Arc<dyn CacheAdminPort>;
+        let quota: Arc<dyn QuotaPort> = client;
         // Credentials named per sync are read from the credential store when
         // it is there; without it such a sync is refused, and the gear-wide
         // token works as before.
@@ -286,6 +293,7 @@ impl Gear for GithubMirrorGear {
             },
             Arc::new(JsonlTelemetrySink::start()?),
         );
+        let service = service.with_cache_admin(cache_admin).with_quota(quota);
         let service = Arc::new(match credentials {
             Some(credentials) => service.with_credentials(credentials),
             None => service,
@@ -517,6 +525,6 @@ mod tests {
     fn gear_provides_all_migrations() {
         use toolkit::contracts::DatabaseCapability;
         let gear = GithubMirrorGear::default();
-        assert_eq!(gear.migrations().len(), 3);
+        assert_eq!(gear.migrations().len(), 4);
     }
 }

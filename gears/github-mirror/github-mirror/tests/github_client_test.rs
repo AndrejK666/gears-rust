@@ -2,9 +2,10 @@
 
 use github_mirror::domain::error::DomainError;
 use github_mirror::domain::ports::github::{
-    CommitListing, FetchOptions, FetchedRepository, ForceMode, GithubPort, IssueDetailWants,
-    IssueListing, ListCursor, Listing, ListingCompleteness, PullListing, RepoRef,
+    CommitListing, FetchOptions, FetchedRepository, ForceMode, ForgeKind, ForgePort,
+    IssueDetailWants, IssueListing, ListCursor, Listing, ListingCompleteness, PullListing, RepoRef,
 };
+use github_mirror::domain::ports::quota::QuotaPort;
 use github_mirror::domain::ports::telemetry_sink::TelemetrySink;
 use github_mirror::domain::repo::ContributorRecord;
 use github_mirror::domain::scope::{CollectionMode, ScopeConfig};
@@ -464,6 +465,7 @@ fn opts(scope: ScopeConfig) -> FetchOptions {
         cancel: tokio_util::sync::CancellationToken::new(),
         telemetry: std::sync::Arc::default(),
         public_repo: std::sync::Arc::default(),
+        forge: ForgeKind::Github,
         max_concurrent_tasks: None,
     }
 }
@@ -496,6 +498,7 @@ async fn walk_issues(
         let page = client
             .list_issues(
                 RepoRef {
+                    forge: ForgeKind::Github,
                     owner,
                     name,
                     repo_id,
@@ -543,6 +546,7 @@ async fn walk_pulls(
         let page = client
             .list_pull_requests(
                 RepoRef {
+                    forge: ForgeKind::Github,
                     owner,
                     name,
                     repo_id,
@@ -588,6 +592,7 @@ async fn walk_commits(
         let page = client
             .list_commits(
                 RepoRef {
+                    forge: ForgeKind::Github,
                     owner,
                     name,
                     repo_id,
@@ -636,6 +641,7 @@ async fn fetch_repository(
     let meta = client
         .list_metadata(
             RepoRef {
+                forge: ForgeKind::Github,
                 owner,
                 name,
                 repo_id,
@@ -646,6 +652,7 @@ async fn fetch_repository(
     let actions = client
         .list_actions(
             RepoRef {
+                forge: ForgeKind::Github,
                 owner,
                 name,
                 repo_id,
@@ -681,6 +688,7 @@ async fn fetch_repository(
         let detail = client
             .refine_issue(
                 RepoRef {
+                    forge: ForgeKind::Github,
                     owner,
                     name,
                     repo_id,
@@ -701,6 +709,7 @@ async fn fetch_repository(
         let detail = client
             .refine_pull_request(
                 RepoRef {
+                    forge: ForgeKind::Github,
                     owner,
                     name,
                     repo_id,
@@ -725,6 +734,7 @@ async fn fetch_repository(
         let detail = client
             .refine_commit(
                 RepoRef {
+                    forge: ForgeKind::Github,
                     owner,
                     name,
                     repo_id,
@@ -747,6 +757,7 @@ async fn fetch_repository(
                 client
                     .refine_workflow_run(
                         RepoRef {
+                            forge: ForgeKind::Github,
                             owner,
                             name,
                             repo_id,
@@ -1413,6 +1424,7 @@ async fn a_graphql_server_error_followed_by_success_is_retried() {
             client
                 .refine_pull_request(
                     RepoRef {
+                        forge: ForgeKind::Github,
                         owner: "rust-lang",
                         name: "rust",
                         repo_id: 42,
@@ -1704,6 +1716,7 @@ async fn a_stored_etag_turns_the_next_sync_into_a_free_304() {
         cancel: tokio_util::sync::CancellationToken::new(),
         telemetry: std::sync::Arc::default(),
         public_repo: std::sync::Arc::default(),
+        forge: ForgeKind::Github,
         max_concurrent_tasks: None,
     };
 
@@ -2091,6 +2104,7 @@ async fn an_unchanged_first_page_stops_the_issue_sweep_before_page_two() {
     let skipped = client
         .list_issues(
             RepoRef {
+                forge: ForgeKind::Github,
                 owner: "rust-lang",
                 name: "rust",
                 repo_id: 42,
@@ -2249,6 +2263,7 @@ async fn an_unchanged_first_page_stops_the_pull_and_commit_sweeps_too() {
     let pulls_again = client
         .list_pull_requests(
             RepoRef {
+                forge: ForgeKind::Github,
                 owner: "rust-lang",
                 name: "rust",
                 repo_id: 42,
@@ -2272,6 +2287,7 @@ async fn an_unchanged_first_page_stops_the_pull_and_commit_sweeps_too() {
     let commits_again = client
         .list_commits(
             RepoRef {
+                forge: ForgeKind::Github,
                 owner: "rust-lang",
                 name: "rust",
                 repo_id: 42,
@@ -2716,6 +2732,7 @@ async fn a_refused_graphql_answer_leaves_the_rest_of_the_refinement_standing() {
     let detail = client
         .refine_pull_request(
             RepoRef {
+                forge: ForgeKind::Github,
                 owner: "rust-lang",
                 name: "rust",
                 repo_id: 42,
@@ -2795,6 +2812,7 @@ async fn a_partial_graphql_answer_keeps_its_threads_and_marks_them_incomplete() 
     let detail = client
         .refine_pull_request(
             RepoRef {
+                forge: ForgeKind::Github,
                 owner: "rust-lang",
                 name: "rust",
                 repo_id: 42,
@@ -2850,6 +2868,7 @@ async fn an_enterprise_base_sends_graphql_to_its_api_graphql_path() {
     let detail = client
         .refine_pull_request(
             RepoRef {
+                forge: ForgeKind::Github,
                 owner: "rust-lang",
                 name: "rust",
                 repo_id: 42,

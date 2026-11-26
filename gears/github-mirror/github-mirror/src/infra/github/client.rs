@@ -13,11 +13,13 @@ use tokio::sync::{Semaphore, SemaphorePermit};
 use tokio_util::sync::CancellationToken;
 
 use crate::domain::error::DomainError;
+use crate::domain::ports::cache_admin::CacheAdminPort;
 use crate::domain::ports::github::{
-    ActionsListing, CommitDetail, CommitListing, DeclaredCounts, FetchOptions, GithubPort,
+    ActionsListing, CommitDetail, CommitListing, DeclaredCounts, FetchOptions, ForgePort,
     IssueDetail, IssueDetailWants, IssueListing, ListCursor, Listing, MetadataListing, PullDetail,
     PullListing, RateLimitQuota, RepoRef, SHARED_CACHE_PARTITION,
 };
+use crate::domain::ports::quota::QuotaPort;
 use crate::domain::repo::{
     ArtifactRecord, BranchRecord, CheckRunRecord, CommentRecord, CommitCommentRecord,
     CommitFileRecord, CommitRecord, CommitStatusRecord, ContributorRecord, DeploymentRecord,
@@ -2803,7 +2805,7 @@ fn commit_record(repo_id: i64, c: GhCommit) -> CommitRecord {
 }
 
 #[async_trait]
-impl GithubPort for GithubClient {
+impl ForgePort for GithubClient {
     async fn fetch_repository_metadata(
         &self,
         owner: &str,
@@ -2829,6 +2831,7 @@ impl GithubPort for GithubClient {
             owner,
             name,
             repo_id,
+            ..
         } = repo;
         let ListCursor {
             updated_after,
@@ -2953,6 +2956,7 @@ impl GithubPort for GithubClient {
             owner,
             name,
             repo_id,
+            ..
         } = repo;
         let mut detail = IssueDetail {
             issue_number: number,
@@ -3006,6 +3010,7 @@ impl GithubPort for GithubClient {
             owner,
             name,
             repo_id,
+            ..
         } = repo;
         let ListCursor {
             updated_after,
@@ -3115,6 +3120,7 @@ impl GithubPort for GithubClient {
             owner,
             name,
             repo_id,
+            ..
         } = repo;
         let pull: GhPullRequest = self
             .get_json(&format!("/repos/{owner}/{name}/pulls/{number}"), options)
@@ -3264,6 +3270,7 @@ impl GithubPort for GithubClient {
             owner,
             name,
             repo_id,
+            ..
         } = repo;
         let ListCursor {
             updated_after,
@@ -3368,6 +3375,7 @@ impl GithubPort for GithubClient {
             owner,
             name,
             repo_id,
+            ..
         } = repo;
         let detail: GhCommitDetail = self
             .get_json(&format!("/repos/{owner}/{name}/commits/{sha}"), options)
@@ -3431,6 +3439,7 @@ impl GithubPort for GithubClient {
             owner,
             name,
             repo_id,
+            ..
         } = repo;
         let mut listing = MetadataListing::default();
 
@@ -3517,6 +3526,7 @@ impl GithubPort for GithubClient {
             owner,
             name,
             repo_id,
+            ..
         } = repo;
         if !options.scope.objects.github_actions {
             return Ok(ActionsListing::default());
@@ -3592,6 +3602,7 @@ impl GithubPort for GithubClient {
             owner,
             name,
             repo_id,
+            ..
         } = repo;
         let jobs = self
             .get_json_all_wrapped(
@@ -3607,7 +3618,10 @@ impl GithubPort for GithubClient {
             .map(|j| workflow_job_record(repo_id, j))
             .collect())
     }
+}
 
+#[async_trait]
+impl CacheAdminPort for GithubClient {
     async fn clear_cache(
         &self,
         scope: &AccessScope,
@@ -3642,7 +3656,10 @@ impl GithubPort for GithubClient {
     ) -> Result<u64, DomainError> {
         self.cache.expire(scope, tenant_id, fetched_before).await
     }
+}
 
+#[async_trait]
+impl QuotaPort for GithubClient {
     async fn rate_limit(&self) -> Result<Vec<RateLimitQuota>, DomainError> {
         let url = format!("{}/rate_limit", self.api_base_url.trim_end_matches('/'));
         let mut request = self

@@ -21,8 +21,8 @@ use toolkit_security::SecurityContext;
 use toolkit_utils::SecretString;
 
 use crate::domain::error::DomainError;
-use crate::domain::ports::credentials::GithubCredentials;
-use crate::domain::ports::github::GithubPort;
+use crate::domain::ports::credentials::ForgeCredentials;
+use crate::domain::ports::github::ForgePort;
 use crate::infra::github::cache::HttpCache;
 use crate::infra::github::client::GithubClient;
 use crate::infra::github::rate_limit::TokenFingerprint;
@@ -194,14 +194,14 @@ fn store_error(key: &str, error: &CredStoreError) -> DomainError {
 }
 
 #[async_trait]
-impl GithubCredentials for CredentialClients {
+impl ForgeCredentials for CredentialClients {
     async fn client_for(
         &self,
         ctx: &SecurityContext,
         reference: &CredentialRef,
-    ) -> Result<Arc<dyn GithubPort>, DomainError> {
+    ) -> Result<Arc<dyn ForgePort>, DomainError> {
         let token = self.token(ctx, reference).await?;
-        let client: Arc<dyn GithubPort> = self.client(token)?;
+        let client: Arc<dyn ForgePort> = self.client(token)?;
         Ok(client)
     }
 }

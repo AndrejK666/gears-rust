@@ -237,13 +237,45 @@ async fn the_credential_binding_columns_come_and_go_with_their_migration() {
         );
     }
 
-    Migrator::down(&conn, Some(1))
+    // m0004 sits above m0003, so both roll back to reach it.
+    Migrator::down(&conn, Some(2))
         .await
-        .expect("the last migration must roll back");
+        .expect("m0004 and m0003 must roll back");
     for table in ["gm_repo_sync_status", "gm_active_syncs"] {
         assert!(
             !manager.has_column(table, "credential_key").await.unwrap(),
             "{table}.credential_key must be gone after m0003's down()"
         );
+    }
+}
+
+#[tokio::test]
+async fn the_forge_columns_come_and_go_with_their_migration() {
+    let conn = Database::connect("sqlite::memory:")
+        .await
+        .expect("in-memory database must connect");
+    Migrator::up(&conn, None).await.expect("up must succeed");
+    let manager = SchemaManager::new(&conn);
+
+    let tables = ["gm_repositories", "gm_repo_sync_status", "gm_active_syncs"];
+    for table in tables {
+        for column in ["forge", "api_base_url"] {
+            assert!(
+                manager.has_column(table, column).await.unwrap(),
+                "{table}.{column} must exist after up()"
+            );
+        }
+    }
+
+    Migrator::down(&conn, Some(1))
+        .await
+        .expect("the last migration must roll back");
+    for table in tables {
+        for column in ["forge", "api_base_url"] {
+            assert!(
+                !manager.has_column(table, column).await.unwrap(),
+                "{table}.{column} must be gone after m0004's down()"
+            );
+        }
     }
 }

@@ -63,6 +63,12 @@ pub mod repositories {
         /// deletion-reconciliation watermark; `None` on rows from before
         /// the column existed.
         pub extracted_at: Option<DateTimeUtc>,
+        /// The forge the repository was read from (`github`, `gitlab`);
+        /// `github` on rows written before the column existed.
+        pub forge: String,
+        /// The API base URL the repository was read through; `NULL` on rows
+        /// written before the column existed.
+        pub api_base_url: Option<String>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -864,6 +870,12 @@ pub mod repo_sync_status {
         /// Credential-store key of the credential that last read the
         /// repository, in this row's tenant; `NULL` for the gear-wide token.
         pub credential_key: Option<String>,
+        /// The forge the repository was read from; `github` on rows written
+        /// before the column existed.
+        pub forge: String,
+        /// The API base URL the repository was read through; `NULL` on rows
+        /// written before the column existed.
+        pub api_base_url: Option<String>,
     }
 
     #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
@@ -943,6 +955,12 @@ pub mod active_syncs {
         /// Credential-store key the run reads with; `NULL` for the gear-wide
         /// token.
         pub credential_key: Option<String>,
+        /// The forge the run reads from; `github` on rows written before the
+        /// column existed.
+        pub forge: String,
+        /// The API base URL the run reads through; `NULL` on rows written
+        /// before the column existed.
+        pub api_base_url: Option<String>,
         pub updated_at: String,
     }
 

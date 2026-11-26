@@ -14,6 +14,7 @@ use toolkit_security::AccessScope;
 use uuid::Uuid;
 
 use super::error::DomainError;
+use super::forge::RepoOrigin;
 use super::ports::github::{
     ActionsListing, CommitDetail, CommitListing, IssueDetail, IssueListing, ListingCompleteness,
     MetadataListing, PullDetail, PullListing,
@@ -41,11 +42,14 @@ pub struct RepoRecord {
 
 #[async_trait]
 pub trait RepoRepository: Send + Sync {
+    /// Insert or update the repository row; `origin` names the forge and API
+    /// base URL it was read from.
     async fn upsert(
         &self,
         scope: &AccessScope,
         tenant_id: Uuid,
         record: RepoRecord,
+        origin: &RepoOrigin,
     ) -> Result<Repo, DomainError>;
 
     /// One page of mirrored repositories, honouring the caller's `OData`
@@ -1654,6 +1658,8 @@ pub struct RepoSyncStatusRecord {
     /// The credential-store key of the credential that last read the
     /// repository; `None` for the gear-wide token. Its tenant is the row's.
     pub credential_key: Option<String>,
+    /// The forge and API base URL the repository was read from.
+    pub origin: RepoOrigin,
 }
 
 #[async_trait]
@@ -1811,6 +1817,8 @@ pub struct ActiveSyncRecord {
     pub since: Option<DateTime<Utc>>,
     /// The credential the run reads with, part of its terms.
     pub credential_key: Option<String>,
+    /// The forge and API base URL the run reads from.
+    pub origin: RepoOrigin,
     pub updated_at: String,
 }
 
@@ -1949,6 +1957,7 @@ pub trait SyncWriter: Send + Sync {
         scope: &AccessScope,
         tenant_id: Uuid,
         repository: RepoRecord,
+        origin: &RepoOrigin,
     ) -> Result<Repo, DomainError>;
 
     async fn write_issue_listing(

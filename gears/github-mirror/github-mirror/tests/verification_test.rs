@@ -7,14 +7,13 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use github_mirror::domain::error::DomainError;
 use github_mirror::domain::ports::github::{
-    ActionsListing, CommitDetail, CommitListing, FetchOptions, ForceMode, GithubPort, IssueDetail,
+    ActionsListing, CommitDetail, CommitListing, FetchOptions, ForceMode, ForgePort, IssueDetail,
     IssueDetailWants, IssueListing, ListCursor, MetadataListing, PullDetail, PullListing, RepoRef,
 };
 use github_mirror::domain::repo::{PullRequestCommitRecord, RepoRecord, WorkflowJobRecord};
 use github_mirror::domain::sync::MAX_REPAIR;
 use github_mirror_sdk::{CountDrift, SyncSummary};
 use toolkit_odata::ODataQuery;
-use toolkit_security::AccessScope;
 use uuid::Uuid;
 
 const OWNER: &str = "rust-lang";
@@ -54,7 +53,7 @@ impl ShortPullWalk {
 }
 
 #[async_trait]
-impl GithubPort for ShortPullWalk {
+impl ForgePort for ShortPullWalk {
     async fn fetch_repository_metadata(
         &self,
         owner: &str,
@@ -166,49 +165,6 @@ impl GithubPort for ShortPullWalk {
     ) -> Result<Vec<WorkflowJobRecord>, DomainError> {
         self.inner.refine_workflow_run(repo, run_id, options).await
     }
-
-    async fn clear_cache(
-        &self,
-        scope: &AccessScope,
-        tenant_id: uuid::Uuid,
-        owner: &str,
-        name: Option<&str>,
-        repo_ids: &[i64],
-    ) -> Result<u64, DomainError> {
-        self.inner
-            .clear_cache(scope, tenant_id, owner, name, repo_ids)
-            .await
-    }
-
-    async fn expire_cache(
-        &self,
-        scope: &AccessScope,
-        tenant_id: uuid::Uuid,
-        fetched_before: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, DomainError> {
-        self.inner
-            .expire_cache(scope, tenant_id, fetched_before)
-            .await
-    }
-
-    async fn cache_size(
-        &self,
-        scope: &AccessScope,
-        tenant_id: uuid::Uuid,
-        owner: &str,
-        name: &str,
-        repo_ids: &[i64],
-    ) -> Result<u64, DomainError> {
-        self.inner
-            .cache_size(scope, tenant_id, owner, name, repo_ids)
-            .await
-    }
-
-    async fn rate_limit(
-        &self,
-    ) -> Result<Vec<github_mirror::domain::ports::github::RateLimitQuota>, DomainError> {
-        self.inner.rate_limit().await
-    }
 }
 
 async fn sync_with(github: Arc<ShortPullWalk>) -> SyncSummary {
@@ -216,7 +172,7 @@ async fn sync_with(github: Arc<ShortPullWalk>) -> SyncSummary {
     let service = common::service_with_github(
         common::inmem_db().await,
         "https://api.github.com",
-        Arc::clone(&github) as Arc<dyn GithubPort>,
+        Arc::clone(&github) as Arc<dyn ForgePort>,
     );
     let mut pump = common::SyncPump::take(&service).await;
     service

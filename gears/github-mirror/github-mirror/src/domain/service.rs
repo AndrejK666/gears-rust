@@ -23,10 +23,13 @@ use toolkit_security::{AccessScope, SecurityContext, pep_properties};
 use uuid::Uuid;
 
 use super::error::DomainError;
-use super::ports::credentials::GithubCredentials;
+use super::forge::{ForgeKind, RepoOrigin};
+use super::ports::cache_admin::CacheAdminPort;
+use super::ports::credentials::ForgeCredentials;
 use super::ports::github::{
-    FetchOptions, ForceMode, GithubPort, RateLimitQuota, SHARED_CACHE_PARTITION,
+    FetchOptions, ForceMode, ForgePort, RateLimitQuota, SHARED_CACHE_PARTITION,
 };
+use super::ports::quota::QuotaPort;
 use super::ports::telemetry_sink::TelemetrySink;
 use super::repo::{
     ActiveSyncRecord, ActiveSyncRepository, ArtifactRepository, BranchRecord, BranchRepository,
@@ -699,9 +702,14 @@ pub struct Service {
     sync_writer: Arc<dyn SyncWriter>,
     change_gate: Arc<ChangeGate>,
     sweep_watermark: Arc<SweepWatermark>,
-    github: Arc<dyn GithubPort>,
+    github: Arc<dyn ForgePort>,
+    /// Clears, expires and measures cached responses; `None` when the forge
+    /// client keeps no cache, and then there is nothing to administer.
+    cache_admin: Option<Arc<dyn CacheAdminPort>>,
+    /// GitHub's quota pools; `None` when the forge has none to report.
+    quota: Option<Arc<dyn QuotaPort>>,
     /// Clients for syncs that name a credential; `None` refuses such syncs.
-    credentials: Option<Arc<dyn GithubCredentials>>,
+    credentials: Option<Arc<dyn ForgeCredentials>>,
     policy_enforcer: PolicyEnforcer,
     config: ServiceConfig,
     telemetry_sink: Arc<dyn TelemetrySink>,
@@ -920,6 +928,8 @@ impl Clone for Service {
             change_gate: Arc::clone(&self.change_gate),
             sweep_watermark: Arc::clone(&self.sweep_watermark),
             github: Arc::clone(&self.github),
+            cache_admin: self.cache_admin.clone(),
+            quota: self.quota.clone(),
             credentials: self.credentials.clone(),
             policy_enforcer: self.policy_enforcer.clone(),
             config: self.config.clone(),
@@ -980,7 +990,7 @@ impl Service {
         sync_writer: Arc<dyn SyncWriter>,
         fingerprints: Arc<dyn EntityFingerprintRepository>,
         watermark_store: Arc<dyn SyncWatermarkRepository>,
-        github: Arc<dyn GithubPort>,
+        github: Arc<dyn ForgePort>,
         policy_enforcer: PolicyEnforcer,
         config: ServiceConfig,
         telemetry_sink: Arc<dyn TelemetrySink>,
@@ -1026,6 +1036,8 @@ impl Service {
             change_gate: Arc::new(ChangeGate::new(fingerprints)),
             sweep_watermark: Arc::new(SweepWatermark::new(watermark_store)),
             github,
+            cache_admin: None,
+            quota: None,
             credentials: None,
             policy_enforcer,
             config,
@@ -1039,6 +1051,29 @@ impl Service {
             claim_gates: gate::ClaimGates::default(),
             shutdown: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Hand the service what clears, expires and measures the HTTP cache.
+    /// Without it a clear removes nothing, expiry is skipped and a cache size
+    /// reads as zero.
+    #[must_use]
+    pub fn with_cache_admin(mut self, cache_admin: Arc<dyn CacheAdminPort>) -> Self {
+        self.cache_admin = Some(cache_admin);
+        self
+    }
+
+    /// Hand the service what reads the token's quota pools. Without it
+    /// [`Self::rate_limit`] reports no pools.
+    #[must_use]
+    pub fn with_quota(mut self, quota: Arc<dyn QuotaPort>) -> Self {
+        self.quota = Some(quota);
+        self
+    }
+
+    /// Where the gear-wide client reads repositories from, written beside
+    /// every repository row, its run status and its active sync.
+    fn origin(&self) -> RepoOrigin {
+        RepoOrigin::github(&self.config.api_base_url)
     }
 
     /// Fetch one mirrored repository (`owner/name`), tenant-scoped.
@@ -1273,7 +1308,9 @@ impl Service {
             )
             .await?;
 
-        self.repo.upsert(&scope, tenant_id, record).await
+        self.repo
+            .upsert(&scope, tenant_id, record, &self.origin())
+            .await
     }
 
     /// The repository's issues, filtered as GitHub's list endpoint filters.
@@ -3656,10 +3693,14 @@ impl Service {
 
         let repo_ids = self.cached_repo_ids(ctx, owner, name).await;
 
-        let removed = self
-            .github
-            .clear_cache(&scope, tenant_id, owner, name, &repo_ids)
-            .await?;
+        let removed = match &self.cache_admin {
+            Some(cache) => {
+                cache
+                    .clear_cache(&scope, tenant_id, owner, name, &repo_ids)
+                    .await?
+            }
+            None => 0,
+        };
         tracing::info!(
             owner,
             repository = name,
@@ -3700,10 +3741,14 @@ impl Service {
             )));
         }
 
-        let cached = self
-            .github
-            .clear_cache(&scope, tenant_id, owner, Some(name), &[repository.id])
-            .await?;
+        let cached = match &self.cache_admin {
+            Some(cache) => {
+                cache
+                    .clear_cache(&scope, tenant_id, owner, Some(name), &[repository.id])
+                    .await?
+            }
+            None => 0,
+        };
         let rows = self
             .sync_writer
             .delete_repository(&scope, repository.id, &full_name)
@@ -3797,8 +3842,11 @@ impl Service {
         validate_repo_path(owner, name)?;
         let tenant_id = ctx.subject_tenant_id();
         let scope = self.sync_access_scope(ctx).await?;
+        let Some(cache) = &self.cache_admin else {
+            return Ok(0);
+        };
         let repo_ids = self.cached_repo_ids(ctx, owner, Some(name)).await;
-        self.github
+        cache
             .cache_size(&scope, tenant_id, owner, name, &repo_ids)
             .await
     }
@@ -3815,7 +3863,10 @@ impl Service {
         ctx: &SecurityContext,
     ) -> Result<Vec<RateLimitQuota>, DomainError> {
         self.sync_access_scope(ctx).await?;
-        self.github.rate_limit().await
+        match &self.quota {
+            Some(quota) => quota.rate_limit().await,
+            None => Ok(Vec::new()),
+        }
     }
 
     /// Hand the service the token the gear cancels on shutdown. Called once,
@@ -3993,6 +4044,7 @@ impl Service {
             last_synced_at: synced_at
                 .or_else(|| previous.as_ref().and_then(|p| p.last_synced_at.clone())),
             credential_key: previous.and_then(|p| p.credential_key),
+            origin: self.origin(),
         };
         self.repo_sync_status
             .upsert(scope, tenant_id, record)
@@ -4484,6 +4536,7 @@ impl Service {
                 scope: sync_scope,
                 since,
                 credential_key: credential.key().map(ToOwned::to_owned),
+                origin: self.origin(),
                 updated_at: now,
             };
             if let Some(running) = self.take_active_sync(scopes, tenant_id, &active).await? {
@@ -4980,6 +5033,8 @@ impl Service {
         cancel: &CancellationToken,
     ) -> Result<SyncSummary, DomainError> {
         let options = FetchOptions {
+            // Every sync reads GitHub until a second forge adapter lands.
+            forge: ForgeKind::Github,
             tenant_id: job.ctx.subject_tenant_id(),
             access_scope: job.access_scope.clone(),
             scope: job.scope,
@@ -5337,6 +5392,7 @@ impl Service {
                 public_repo: Arc::default(),
                 ..options.clone()
             },
+            self.origin(),
         ));
         let outcome = self
             .run_phases(&run, self.github_for(credential), progress, cancel)
@@ -5382,11 +5438,10 @@ impl Service {
         let Some(fetched_before) = max_age_days.and_then(cache_cutoff) else {
             return;
         };
-        match self
-            .github
-            .expire_cache(scope, tenant_id, fetched_before)
-            .await
-        {
+        let Some(cache) = &self.cache_admin else {
+            return;
+        };
+        match cache.expire_cache(scope, tenant_id, fetched_before).await {
             Ok(removed) => tracing::debug!(removed, "expired old cached responses"),
             Err(e) => {
                 tracing::warn!(error = %e, "expiring old cached responses failed; the next sync tries again");
@@ -5435,7 +5490,7 @@ impl Service {
     async fn run_phases(
         &self,
         run: &Arc<RunState>,
-        github: Arc<dyn GithubPort>,
+        github: Arc<dyn ForgePort>,
         progress: &SyncProgress,
         cancel: &CancellationToken,
     ) -> Result<SyncSummary, DomainError> {

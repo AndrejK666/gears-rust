@@ -35,6 +35,7 @@ use toolkit_security::AccessScope;
 use uuid::Uuid;
 
 use crate::domain::error::DomainError;
+use crate::domain::forge::RepoOrigin;
 use crate::domain::repo::{
     ActiveSyncRecord, ActiveSyncRepository, EntityFingerprintRecord, EntityFingerprintRepository,
     RepoRunStatus, RepoSyncStatusRecord, RepoSyncStatusRepository, SessionStatus,
@@ -199,7 +200,7 @@ fn map_scope_error(e: ScopeError) -> DomainError {
     }
 }
 
-fn active_model(tenant_id: Uuid, r: &RepoRecord) -> repositories::ActiveModel {
+fn active_model(tenant_id: Uuid, r: &RepoRecord, origin: &RepoOrigin) -> repositories::ActiveModel {
     repositories::ActiveModel {
         tenant_id: ActiveValue::Set(tenant_id),
         id: ActiveValue::Set(r.id),
@@ -215,6 +216,8 @@ fn active_model(tenant_id: Uuid, r: &RepoRecord) -> repositories::ActiveModel {
         description: ActiveValue::Set(r.description.clone()),
         clone_url: ActiveValue::Set(r.clone_url.clone()),
         extracted_at: ActiveValue::Set(Some(Utc::now())),
+        forge: ActiveValue::Set(origin.forge.as_str().to_owned()),
+        api_base_url: ActiveValue::Set(origin.api_base_url.clone()),
     }
 }
 
@@ -225,9 +228,10 @@ impl RepoRepository for SeaOrmRepoRepository {
         scope: &AccessScope,
         tenant_id: Uuid,
         record: RepoRecord,
+        origin: &RepoOrigin,
     ) -> Result<Repo, DomainError> {
         let conn = self.db.conn()?;
-        repo_upsert_in(&conn, scope, tenant_id, record).await
+        repo_upsert_in(&conn, scope, tenant_id, record, origin).await
     }
 
     async fn list(
@@ -2068,6 +2072,7 @@ async fn repo_upsert_in<C: DBRunner>(
     scope: &AccessScope,
     tenant_id: Uuid,
     record: RepoRecord,
+    origin: &RepoOrigin,
 ) -> Result<Repo, DomainError> {
     let on_conflict = SecureOnConflict::<RepoEntity>::columns([
         repositories::Column::TenantId,
@@ -2086,10 +2091,12 @@ async fn repo_upsert_in<C: DBRunner>(
         repositories::Column::Description,
         repositories::Column::CloneUrl,
         repositories::Column::ExtractedAt,
+        repositories::Column::Forge,
+        repositories::Column::ApiBaseUrl,
     ])
     .map_err(map_scope_error)?;
 
-    let model = active_model(tenant_id, &record);
+    let model = active_model(tenant_id, &record, origin);
     RepoEntity::insert(model.clone())
         .secure()
         .scope_with_model(scope, &model)
@@ -5136,12 +5143,16 @@ impl SyncWriter for SeaOrmSyncWriter {
         scope: &AccessScope,
         tenant_id: Uuid,
         repository: RepoRecord,
+        origin: &RepoOrigin,
     ) -> Result<Repo, DomainError> {
         let scope = scope.clone();
+        let origin = origin.clone();
         self.db
             .db()
             .transaction_ref_mapped(move |tx| {
-                Box::pin(async move { repo_upsert_in(tx, &scope, tenant_id, repository).await })
+                Box::pin(
+                    async move { repo_upsert_in(tx, &scope, tenant_id, repository, &origin).await },
+                )
             })
             .await
     }
@@ -5868,6 +5879,14 @@ fn parse_stored<T: std::str::FromStr>(kind: &str, raw: &str) -> Result<T, Domain
     })
 }
 
+/// The origin a row stores: its `forge` must be one this build knows.
+fn stored_origin(forge: &str, api_base_url: Option<String>) -> Result<RepoOrigin, DomainError> {
+    Ok(RepoOrigin {
+        forge: parse_stored("forge", forge)?,
+        api_base_url,
+    })
+}
+
 fn repo_sync_status_active_model(
     tenant_id: Uuid,
     r: &RepoSyncStatusRecord,
@@ -5880,6 +5899,8 @@ fn repo_sync_status_active_model(
         last_session_id: ActiveValue::Set(r.last_session_id),
         last_synced_at: ActiveValue::Set(r.last_synced_at.clone()),
         credential_key: ActiveValue::Set(r.credential_key.clone()),
+        forge: ActiveValue::Set(r.origin.forge.as_str().to_owned()),
+        api_base_url: ActiveValue::Set(r.origin.api_base_url.clone()),
     }
 }
 
@@ -5894,6 +5915,7 @@ impl TryFrom<repo_sync_status::Model> for RepoSyncStatusRecord {
             last_session_id: m.last_session_id,
             last_synced_at: m.last_synced_at,
             credential_key: m.credential_key,
+            origin: stored_origin(&m.forge, m.api_base_url)?,
         })
     }
 }
@@ -5917,6 +5939,8 @@ impl RepoSyncStatusRepository for SeaOrmRepoSyncStatusRepository {
             repo_sync_status::Column::LastSessionId,
             repo_sync_status::Column::LastSyncedAt,
             repo_sync_status::Column::CredentialKey,
+            repo_sync_status::Column::Forge,
+            repo_sync_status::Column::ApiBaseUrl,
         ])
         .map_err(map_scope_error)?;
 
@@ -6323,6 +6347,8 @@ fn active_sync_model(
         scope_json: ActiveValue::Set(stored_scope_json(r)?),
         since: ActiveValue::Set(r.since.map(|at| at.to_rfc3339())),
         credential_key: ActiveValue::Set(r.credential_key.clone()),
+        forge: ActiveValue::Set(r.origin.forge.as_str().to_owned()),
+        api_base_url: ActiveValue::Set(r.origin.api_base_url.clone()),
         updated_at: ActiveValue::Set(r.updated_at.clone()),
     })
 }
@@ -6352,6 +6378,7 @@ impl TryFrom<active_syncs::Model> for ActiveSyncRecord {
             scope,
             since,
             credential_key: m.credential_key,
+            origin: stored_origin(&m.forge, m.api_base_url)?,
             updated_at: m.updated_at,
         })
     }
@@ -6442,6 +6469,14 @@ impl ActiveSyncRepository for SeaOrmActiveSyncRepository {
             .col_expr(
                 active_syncs::Column::CredentialKey,
                 Expr::value(record.credential_key.clone()),
+            )
+            .col_expr(
+                active_syncs::Column::Forge,
+                Expr::value(record.origin.forge.as_str()),
+            )
+            .col_expr(
+                active_syncs::Column::ApiBaseUrl,
+                Expr::value(record.origin.api_base_url.clone()),
             )
             .col_expr(
                 active_syncs::Column::UpdatedAt,

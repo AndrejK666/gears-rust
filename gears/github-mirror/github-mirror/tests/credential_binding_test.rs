@@ -15,8 +15,8 @@ use axum::http::{Request, StatusCode};
 use github_mirror::api::rest::routes::register_routes;
 use github_mirror::domain::error::DomainError;
 use github_mirror::domain::local_client::LocalClient;
-use github_mirror::domain::ports::credentials::GithubCredentials;
-use github_mirror::domain::ports::github::{FetchedRepository, GithubPort};
+use github_mirror::domain::ports::credentials::ForgeCredentials;
+use github_mirror::domain::ports::github::{FetchedRepository, ForgePort};
 use github_mirror::domain::repo::{ListingFilter, PageWindow};
 use github_mirror::domain::service::{Service, SyncRequest};
 use github_mirror_sdk::{CredentialRef, GithubMirrorClientV1, SyncOptions};
@@ -40,14 +40,14 @@ fn seen_by(who: &str) -> FetchedRepository {
     fetched
 }
 
-fn github_seeing(who: &str) -> Arc<dyn GithubPort> {
+fn github_seeing(who: &str) -> Arc<dyn ForgePort> {
     Arc::new(common::FakeGithub {
         result: Some(seen_by(who)),
     })
 }
 
 /// GitHub as a token that cannot read the repository sees it: not there.
-fn github_refusing() -> Arc<dyn GithubPort> {
+fn github_refusing() -> Arc<dyn ForgePort> {
     Arc::new(common::FakeGithub { result: None })
 }
 
@@ -55,12 +55,12 @@ fn github_refusing() -> Arc<dyn GithubPort> {
 /// `(tenant, key)`, and a record of every reference asked for.
 #[derive(Default)]
 struct FakeCredentials {
-    clients: HashMap<(Uuid, String), Arc<dyn GithubPort>>,
+    clients: HashMap<(Uuid, String), Arc<dyn ForgePort>>,
     asked: Mutex<Vec<CredentialRef>>,
 }
 
 impl FakeCredentials {
-    fn with(mut self, tenant: Uuid, key: &str, github: Arc<dyn GithubPort>) -> Self {
+    fn with(mut self, tenant: Uuid, key: &str, github: Arc<dyn ForgePort>) -> Self {
         self.clients.insert((tenant, key.to_owned()), github);
         self
     }
@@ -71,12 +71,12 @@ impl FakeCredentials {
 }
 
 #[async_trait]
-impl GithubCredentials for FakeCredentials {
+impl ForgeCredentials for FakeCredentials {
     async fn client_for(
         &self,
         _ctx: &SecurityContext,
         reference: &CredentialRef,
-    ) -> Result<Arc<dyn GithubPort>, DomainError> {
+    ) -> Result<Arc<dyn ForgePort>, DomainError> {
         self.asked.lock().unwrap().push(reference.clone());
         self.clients
             .get(&(reference.tenant_id, reference.key.clone()))

@@ -21,6 +21,8 @@ use crate::domain::repo::{
 use crate::domain::scope::ScopeConfig;
 use crate::domain::sync::telemetry::SessionTelemetry;
 
+pub use crate::domain::forge::ForgeKind;
+
 pub const SHARED_CACHE_PARTITION: uuid::Uuid = uuid::Uuid::nil();
 
 /// How much of a sync ignores what earlier runs stored (PRD §5.2 force mode).
@@ -76,6 +78,8 @@ pub struct RateLimitQuota {
 #[domain_model]
 #[derive(Debug, Clone)]
 pub struct FetchOptions {
+    /// The forge the repository lives on; every sync reads GitHub today.
+    pub forge: ForgeKind,
     /// Whose cache partition the conditional-request store reads and writes.
     pub tenant_id: uuid::Uuid,
     pub access_scope: AccessScope,
@@ -320,7 +324,7 @@ pub struct MetadataListing {
 
 /// The GitHub Actions listings: workflows, workflow runs, deployments and
 /// artifacts. Jobs are only reachable per run, so they come from
-/// [`GithubPort::refine_workflow_run`].
+/// [`ForgePort::refine_workflow_run`].
 #[domain_model]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ActionsListing {
@@ -369,11 +373,12 @@ pub struct FetchedRepository {
     pub issue_timeline: Vec<IssueTimelineEventRecord>,
 }
 
-/// The repository a port call is about: `owner/name` for the request path
-/// and GitHub's id for the rows the answer becomes.
+/// The repository a port call is about: the forge it lives on, `owner/name`
+/// for the request path and the forge's id for the rows the answer becomes.
 #[domain_model]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepoRef<'a> {
+    pub forge: ForgeKind,
     pub owner: &'a str,
     pub name: &'a str,
     pub repo_id: i64,
@@ -392,7 +397,10 @@ pub struct ListCursor<'a> {
     pub continue_from: Option<&'a str>,
 }
 
-/// Outbound port to GitHub's REST API (implemented in `infra/github`).
+/// Outbound port to a forge's REST API (ADR-0001). GitHub's adapter is
+/// `infra/github`; the cache administration and GitHub's quota pools are
+/// separate ports ([`super::cache_admin::CacheAdminPort`],
+/// [`super::quota::QuotaPort`]).
 ///
 /// One method per sync task: the listings an Indexing task walks, and the
 /// per-entity detail a Refinement task fetches. A method for an object type
@@ -406,7 +414,7 @@ pub struct ListCursor<'a> {
 /// means the family has been walked to its end. Completeness flags are reported on the
 /// page that finishes each listing, and `swept_to_end` on the last page.
 #[async_trait]
-pub trait GithubPort: Send + Sync {
+pub trait ForgePort: Send + Sync {
     /// The repository itself (Discovery).
     async fn fetch_repository_metadata(
         &self,
@@ -478,51 +486,4 @@ pub trait GithubPort: Send + Sync {
         run_id: i64,
         options: &FetchOptions,
     ) -> Result<Vec<WorkflowJobRecord>, DomainError>;
-
-    /// Drop cached responses for one owner, or one `owner/name` repository,
-    /// and report how many entries went (DESIGN §4 `clear_cache`). `repo_ids`
-    /// are the GitHub ids of the repositories concerned: the pages GitHub
-    /// links as `/repositories/{id}/...` are cached under that form and would
-    /// otherwise survive the clear.
-    ///
-    /// # Errors
-    /// Storage failures.
-    async fn clear_cache(
-        &self,
-        scope: &AccessScope,
-        tenant_id: uuid::Uuid,
-        owner: &str,
-        name: Option<&str>,
-        repo_ids: &[i64],
-    ) -> Result<u64, DomainError>;
-
-    /// # Errors
-    /// Storage failures.
-    async fn expire_cache(
-        &self,
-        scope: &AccessScope,
-        tenant_id: uuid::Uuid,
-        fetched_before: DateTime<Utc>,
-    ) -> Result<u64, DomainError>;
-
-    /// Bytes the cache holds for one `owner/name` repository, matched exactly
-    /// as `clear_cache` matches, so `status` can show what a clear would free.
-    ///
-    /// # Errors
-    /// Storage failures.
-    async fn cache_size(
-        &self,
-        scope: &AccessScope,
-        tenant_id: uuid::Uuid,
-        owner: &str,
-        name: &str,
-        repo_ids: &[i64],
-    ) -> Result<u64, DomainError>;
-
-    /// The token's quotas on every GitHub pool, `core` and `graphql` first,
-    /// read live from `GET /rate_limit`, which GitHub does not charge for.
-    ///
-    /// # Errors
-    /// `Internal` when GitHub cannot be reached or answers something else.
-    async fn rate_limit(&self) -> Result<Vec<RateLimitQuota>, DomainError>;
 }

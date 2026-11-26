@@ -21,7 +21,7 @@ use toolkit_security::{AccessScope, SecurityContext};
 
 use super::{EnqueueScopes, Service, actions};
 use crate::domain::error::DomainError;
-use crate::domain::ports::github::GithubPort;
+use crate::domain::ports::github::ForgePort;
 
 /// The credential one sync reads GitHub with.
 ///
@@ -33,7 +33,7 @@ pub struct SyncCredential {
     /// The secret the sync was asked to use; `None` for the gear-wide token.
     pub reference: Option<CredentialRef>,
     /// The client that reads with it; `None` for the service's own client.
-    pub(crate) github: Option<Arc<dyn GithubPort>>,
+    pub(crate) github: Option<Arc<dyn ForgePort>>,
 }
 
 /// Only the reference is shown: the client holds the token.
@@ -77,7 +77,7 @@ impl Service {
     #[must_use]
     pub fn with_credentials(
         mut self,
-        credentials: Arc<dyn crate::domain::ports::credentials::GithubCredentials>,
+        credentials: Arc<dyn crate::domain::ports::credentials::ForgeCredentials>,
     ) -> Self {
         self.credentials = Some(credentials);
         self
@@ -142,7 +142,7 @@ impl Service {
     }
 
     /// The client a sync reads GitHub with.
-    pub(super) fn github_for(&self, credential: Option<&SyncCredential>) -> Arc<dyn GithubPort> {
+    pub(super) fn github_for(&self, credential: Option<&SyncCredential>) -> Arc<dyn ForgePort> {
         credential
             .and_then(|credential| credential.github.clone())
             .unwrap_or_else(|| Arc::clone(&self.github))

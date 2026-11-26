@@ -11,7 +11,7 @@ use authz_resolver_sdk::{
 use github_mirror::domain::error::DomainError;
 use github_mirror::domain::ports::github::{
     ActionsListing, CommitDetail, CommitListing, DeclaredCounts, FetchOptions, FetchedRepository,
-    GithubPort, IssueDetail, IssueDetailWants, IssueListing, ListCursor, Listing,
+    ForgePort, IssueDetail, IssueDetailWants, IssueListing, ListCursor, Listing,
     ListingCompleteness, MetadataListing, PullDetail, PullListing, RepoRef,
 };
 use github_mirror::domain::repo::{
@@ -42,7 +42,7 @@ use toolkit::api::canonical_prelude::CanonicalError;
 use toolkit::{ClientHub, ConfigProvider, GearCtx};
 use toolkit_db::migration_runner::run_migrations_for_testing;
 use toolkit_db::{ConnectOpts, DBProvider, Db, connect_db};
-use toolkit_security::{AccessScope, PlatformSecurityContext, SecurityContext, pep_properties};
+use toolkit_security::{PlatformSecurityContext, SecurityContext, pep_properties};
 use uuid::Uuid;
 
 pub type ConcreteService = Service;
@@ -137,7 +137,7 @@ fn only(complete: &ListingCompleteness, listings: &[Listing]) -> ListingComplete
 }
 
 #[async_trait]
-impl GithubPort for FakeGithub {
+impl ForgePort for FakeGithub {
     async fn fetch_repository_metadata(
         &self,
         _owner: &str,
@@ -406,43 +406,6 @@ impl GithubPort for FakeGithub {
             .cloned()
             .collect())
     }
-
-    async fn clear_cache(
-        &self,
-        _scope: &AccessScope,
-        _tenant_id: uuid::Uuid,
-        _owner: &str,
-        _name: Option<&str>,
-        _repo_ids: &[i64],
-    ) -> Result<u64, DomainError> {
-        Ok(0)
-    }
-
-    async fn expire_cache(
-        &self,
-        _scope: &AccessScope,
-        _tenant_id: uuid::Uuid,
-        _fetched_before: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, DomainError> {
-        Ok(0)
-    }
-
-    async fn cache_size(
-        &self,
-        _scope: &AccessScope,
-        _tenant_id: uuid::Uuid,
-        _owner: &str,
-        _name: &str,
-        _repo_ids: &[i64],
-    ) -> Result<u64, DomainError> {
-        Ok(0)
-    }
-
-    async fn rate_limit(
-        &self,
-    ) -> Result<Vec<github_mirror::domain::ports::github::RateLimitQuota>, DomainError> {
-        Ok(Vec::new())
-    }
 }
 
 pub async fn inmem_db() -> Db {
@@ -509,7 +472,7 @@ pub fn deny_enforcer() -> PolicyEnforcer {
 pub fn service_with_github(
     db: Db,
     api_base_url: &str,
-    github: Arc<dyn GithubPort>,
+    github: Arc<dyn ForgePort>,
 ) -> Arc<ConcreteService> {
     service_with_enforcer(db, api_base_url, github, enforcer())
 }
@@ -517,7 +480,7 @@ pub fn service_with_github(
 pub fn service_with_enforcer(
     db: Db,
     api_base_url: &str,
-    github: Arc<dyn GithubPort>,
+    github: Arc<dyn ForgePort>,
     policy_enforcer: PolicyEnforcer,
 ) -> Arc<ConcreteService> {
     service_with_deadline(
@@ -533,7 +496,7 @@ pub fn service_with_enforcer(
 pub fn service_with_deadline(
     db: Db,
     api_base_url: &str,
-    github: Arc<dyn GithubPort>,
+    github: Arc<dyn ForgePort>,
     policy_enforcer: PolicyEnforcer,
     sync_deadline: std::time::Duration,
 ) -> Arc<ConcreteService> {
@@ -550,7 +513,7 @@ pub fn service_with_deadline(
 pub fn build_service(
     db: Db,
     api_base_url: &str,
-    github: Arc<dyn GithubPort>,
+    github: Arc<dyn ForgePort>,
     policy_enforcer: PolicyEnforcer,
     sync_deadline: std::time::Duration,
 ) -> Service {

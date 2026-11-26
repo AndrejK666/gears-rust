@@ -1,0 +1,11 @@
+ALTER TABLE gm_repositories ADD COLUMN IF NOT EXISTS forge VARCHAR(16) NOT NULL DEFAULT 'github';
+
+ALTER TABLE gm_repositories ADD COLUMN IF NOT EXISTS api_base_url VARCHAR(512);
+
+ALTER TABLE gm_repo_sync_status ADD COLUMN IF NOT EXISTS forge VARCHAR(16) NOT NULL DEFAULT 'github';
+
+ALTER TABLE gm_repo_sync_status ADD COLUMN IF NOT EXISTS api_base_url VARCHAR(512);
+
+ALTER TABLE gm_active_syncs ADD COLUMN IF NOT EXISTS forge VARCHAR(16) NOT NULL DEFAULT 'github';
+
+ALTER TABLE gm_active_syncs ADD COLUMN IF NOT EXISTS api_base_url VARCHAR(512);

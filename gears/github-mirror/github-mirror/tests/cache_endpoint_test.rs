@@ -8,6 +8,8 @@ use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode};
 use github_mirror::api::rest::routes::{ConcreteService, register_routes};
+use github_mirror::domain::forge::RepoOrigin;
+use github_mirror::domain::ports::github::ForgePort;
 use github_mirror::domain::repo::{PageWindow, RepoRecord, RepoRepository};
 use github_mirror::infra::github::cache::{CacheKey, CachedResponse, HttpCache};
 use github_mirror::infra::github::client::GithubClient;
@@ -81,7 +83,18 @@ async fn clearing_one_repository_leaves_its_neighbours_alone() {
         Arc::new(SeaOrmHttpCache::new(provider, Compression::None)),
     )
     .unwrap();
-    let service = common::service_with_github(db, API, Arc::new(github));
+    // The client is the forge port and the cache administration both.
+    let github = Arc::new(github);
+    let service = Arc::new(
+        common::build_service(
+            db,
+            API,
+            Arc::clone(&github) as Arc<dyn ForgePort>,
+            common::enforcer(),
+            std::time::Duration::from_mins(5),
+        )
+        .with_cache_admin(github),
+    );
     let router = router_for(service, common::caller_in(tenant));
 
     let response = send(
@@ -136,12 +149,22 @@ async fn every_repository_of_an_owner_with_more_than_a_page_is_found() {
     let repos = SeaOrmRepoRepository::new(Arc::new(DBProvider::<DbError>::new(db)));
     let page = i64::try_from(PageWindow::MAX_LIMIT).unwrap();
     repos
-        .upsert(&scope, tenant, repo_record(page + 2, "other"))
+        .upsert(
+            &scope,
+            tenant,
+            repo_record(page + 2, "other"),
+            &RepoOrigin::github(API),
+        )
         .await
         .unwrap();
     for id in 1..=page + 1 {
         repos
-            .upsert(&scope, tenant, repo_record(id, "acme"))
+            .upsert(
+                &scope,
+                tenant,
+                repo_record(id, "acme"),
+                &RepoOrigin::github(API),
+            )
             .await
             .unwrap();
     }

@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::{ClientSettings, CredentialClients};
 use crate::domain::error::DomainError;
-use crate::domain::ports::credentials::GithubCredentials;
+use crate::domain::ports::credentials::ForgeCredentials;
 use crate::infra::github::cache::NoCache;
 
 fn settings() -> ClientSettings {

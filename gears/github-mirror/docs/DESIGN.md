@@ -102,7 +102,7 @@ Not covered by this design yet: Python bindings (`cpt-cf-github-mirror-fr-python
 | In-process API | `GithubMirrorClientV1` for other gears | `src/domain/local_client.rs`, `github-mirror-sdk` |
 | Service | Authorization, sessions, claims, the queue, resume, cache clear | `src/domain/service.rs` |
 | Sync engine | Phases, tasks, change gate, watermarks, verification, the pool | `src/domain/sync` |
-| Ports | `GithubPort`, `SyncWriter` and the per-table repositories | `src/domain/ports`, `src/domain/repo.rs` |
+| Ports | `ForgePort`, `CacheAdminPort`, `QuotaPort`, `SyncWriter` and the per-table repositories | `src/domain/ports`, `src/domain/repo.rs` |
 | GitHub client | REST and GraphQL calls, pagination, rate limits, the HTTP cache | `src/infra/github` |
 | Storage | SeaORM entities, repositories, migrations | `src/infra/storage` |
 
@@ -244,7 +244,7 @@ Drives one repository through the phases; claims tasks round-robin across three 
 
 - [x] `p1` - **ID**: `cpt-cf-github-mirror-component-mirror-worker`
 
-Executes every task kind: fetches through `GithubPort`, writes through `SyncWriter`.
+Executes every task kind: fetches through `ForgePort`, writes through `SyncWriter`.
 
 #### ChangeGate
 
@@ -301,8 +301,10 @@ With `rest.enabled: false` the gear registers none of these routes and none of t
 
 | Port | Used for |
 |---|---|
-| `GithubPort` | Every GitHub read the engine makes: listings, details, actions, the cache clear |
-| `GithubCredentials` | The `GithubPort` of a credential a sync names, read from the credential store as the caller (`infra/github/credentials.rs`) |
+| `ForgePort` | Every forge read the engine makes: the repository, listings, details, actions. Each call names the forge (`ForgeKind`, GitHub only today) in `RepoRef` and `FetchOptions` ([ADR-0001](./ADR/0001-cpt-cf-github-mirror-adr-forge-provider-port.md)) |
+| `CacheAdminPort` | Clearing, expiring and measuring cached responses (`clear_cache`, `expire_cache`, `cache_size`); the GitHub client answers it |
+| `QuotaPort` | The token's quotas on GitHub's rate-limit pools (`GET /rate_limit`); the GitHub client answers it |
+| `ForgeCredentials` | The `ForgePort` of a credential a sync names, read from the credential store as the caller (`infra/github/credentials.rs`) |
 | `SyncWriter` | Every write a sync makes, one transaction per call |
 | `*Repository` traits | Reads for the API and the few reads the engine needs (for example `open_head_shas`) |
 
@@ -414,6 +416,7 @@ Transitions: `queued` → `in_progress` when a worker (or `sync_now`) starts the
 | `last_session_id` | The session that last touched it; used to tell whether its holder is still alive |
 | `last_synced_at` | When a run last completed |
 | `credential_key` | Credential-store key, in the row's tenant, of the credential that last read the repository; `NULL` for the gear-wide token. Later syncs naming no credential read with it |
+| `forge`, `api_base_url` | The forge the repository was read from (`github`, the default) and the API base URL it was read through; `NULL` URL on rows from before `m0004` |
 
 #### Table: gm_active_syncs
 
@@ -422,6 +425,7 @@ Transitions: `queued` → `in_progress` when a worker (or `sync_now`) starts the
 | `tenant_id`, `repo_full_name` | Primary key: at most one queued or running sync per repository, across every process |
 | `session_id` | The session holding the repository |
 | `scope_json`, `since`, `credential_key` | The terms it runs on, the credential among them; a request on the same terms joins it, others get `409` |
+| `forge`, `api_base_url` | The forge the run reads from (`github`, the default) and the API base URL it reads through |
 | `owner_id`, `updated_at` | The process that holds it, which refreshes `updated_at` every minute |
 
 #### Table: gm_http_cache
@@ -467,13 +471,13 @@ Derived after every completed sync whose scope has issues or pull requests (`dom
 
 #### Mirrored Entity Tables
 
-`gm_repositories`, `gm_issues`, `gm_pull_requests`, `gm_commits`, `gm_comments`, `gm_review_comments`, `gm_reviews`, `gm_review_threads`, `gm_labels`, `gm_milestones`, `gm_releases`, `gm_branches`, `gm_tags`, `gm_contributors`, `gm_workflow_runs`, `gm_workflow_jobs`, `gm_pull_request_files`, `gm_pull_request_commits`, `gm_commit_files`, `gm_commit_comments`, `gm_commit_statuses`, `gm_check_runs`, `gm_issue_events`, `gm_issue_reactions`, `gm_issue_timeline`, `gm_deployments`, `gm_workflows`, `gm_artifacts`. Each has `tenant_id` in its key and an `extracted_at` stamp written by every upsert. `gm_contributors` is written once per run, after every task has finished, while the run holds its repository's [gm_active_syncs](#table-gm_active_syncs) row, so two writers never merge the same contributor at the same time.
+`gm_repositories`, `gm_issues`, `gm_pull_requests`, `gm_commits`, `gm_comments`, `gm_review_comments`, `gm_reviews`, `gm_review_threads`, `gm_labels`, `gm_milestones`, `gm_releases`, `gm_branches`, `gm_tags`, `gm_contributors`, `gm_workflow_runs`, `gm_workflow_jobs`, `gm_pull_request_files`, `gm_pull_request_commits`, `gm_commit_files`, `gm_commit_comments`, `gm_commit_statuses`, `gm_check_runs`, `gm_issue_events`, `gm_issue_reactions`, `gm_issue_timeline`, `gm_deployments`, `gm_workflows`, `gm_artifacts`. Each has `tenant_id` in its key and an `extracted_at` stamp written by every upsert. `gm_repositories` also has `forge` (`github`, the default) and `api_base_url`, the forge and API base URL the repository was read from. `gm_contributors` is written once per run, after every task has finished, while the run holds its repository's [gm_active_syncs](#table-gm_active_syncs) row, so two writers never merge the same contributor at the same time.
 
 Tasks have no table: the queue is in memory.
 
 #### Migrations
 
-The first migration, `m0001_initial`, creates the original `gm_*` tables and indexes; its SQL is in `migrations/m0001_initial/` (`postgres.sql`, `mysql.sql`, `sqlite.sql`), and `down()` drops the tables. The gear was never published, so the 48 migrations of its development were folded into this one; a database created by an earlier build must be dropped and recreated. The second, `m0002_artifacts`, adds `gm_artifacts` and `gm_workflows`, the `(tenant_id, repo_id, created_at)` and `(tenant_id, repo_id, updated_at)` indexes on `gm_comments`, and the `html_url` column on `gm_commits` and `gm_pull_request_commits`; its SQL is in `migrations/m0002_artifacts/`, with the `down()` SQL in the `down_*.sql` files beside it. From here on a change to a table that already holds rows is additive, and every migration has a `down()` (see the PRD's schema-change rule). The third, `m0003_credential_binding`, adds the nullable `credential_key` column to `gm_repo_sync_status` and `gm_active_syncs`; existing rows keep `NULL`, the gear-wide token. A new migration takes the next number.
+The first migration, `m0001_initial`, creates the original `gm_*` tables and indexes; its SQL is in `migrations/m0001_initial/` (`postgres.sql`, `mysql.sql`, `sqlite.sql`), and `down()` drops the tables. The gear was never published, so the 48 migrations of its development were folded into this one; a database created by an earlier build must be dropped and recreated. The second, `m0002_artifacts`, adds `gm_artifacts` and `gm_workflows`, the `(tenant_id, repo_id, created_at)` and `(tenant_id, repo_id, updated_at)` indexes on `gm_comments`, and the `html_url` column on `gm_commits` and `gm_pull_request_commits`; its SQL is in `migrations/m0002_artifacts/`, with the `down()` SQL in the `down_*.sql` files beside it. From here on a change to a table that already holds rows is additive, and every migration has a `down()` (see the PRD's schema-change rule). The third, `m0003_credential_binding`, adds the nullable `credential_key` column to `gm_repo_sync_status` and `gm_active_syncs`; existing rows keep `NULL`, the gear-wide token. The fourth, `m0004_forge`, adds `forge` (`VARCHAR(16) NOT NULL DEFAULT 'github'`) and the nullable `api_base_url` to `gm_repositories`, `gm_repo_sync_status` and `gm_active_syncs` ([ADR-0001](./ADR/0001-cpt-cf-github-mirror-adr-forge-provider-port.md)); existing rows read as GitHub with no recorded URL, and every later write stores the configured `api_base_url`. A new migration takes the next number.
 
 ### 3.8 Core Algorithms
 

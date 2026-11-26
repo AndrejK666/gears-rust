@@ -14,7 +14,7 @@ use axum::http::{Method, Request, StatusCode};
 use github_mirror::api::rest::routes::{ConcreteService, register_routes};
 use github_mirror::domain::error::DomainError;
 use github_mirror::domain::ports::github::{
-    ActionsListing, CommitDetail, CommitListing, FetchOptions, GithubPort, IssueDetail,
+    ActionsListing, CommitDetail, CommitListing, FetchOptions, ForgePort, IssueDetail,
     IssueDetailWants, IssueListing, ListCursor, MetadataListing, PullDetail, PullListing, RepoRef,
 };
 use github_mirror::domain::repo::{RepoRecord, WorkflowJobRecord};
@@ -22,7 +22,7 @@ use github_mirror::domain::sync::SyncPoolRunner;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use toolkit::api::OpenApiRegistryImpl;
-use toolkit_security::{AccessScope, SecurityContext};
+use toolkit_security::SecurityContext;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -121,7 +121,7 @@ impl GatedGithub {
 }
 
 #[async_trait]
-impl GithubPort for GatedGithub {
+impl ForgePort for GatedGithub {
     async fn fetch_repository_metadata(
         &self,
         owner: &str,
@@ -218,49 +218,6 @@ impl GithubPort for GatedGithub {
     ) -> Result<Vec<WorkflowJobRecord>, DomainError> {
         self.inner.refine_workflow_run(repo, run_id, options).await
     }
-
-    async fn clear_cache(
-        &self,
-        scope: &AccessScope,
-        tenant_id: uuid::Uuid,
-        owner: &str,
-        name: Option<&str>,
-        repo_ids: &[i64],
-    ) -> Result<u64, DomainError> {
-        self.inner
-            .clear_cache(scope, tenant_id, owner, name, repo_ids)
-            .await
-    }
-
-    async fn expire_cache(
-        &self,
-        scope: &AccessScope,
-        tenant_id: uuid::Uuid,
-        fetched_before: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, DomainError> {
-        self.inner
-            .expire_cache(scope, tenant_id, fetched_before)
-            .await
-    }
-
-    async fn cache_size(
-        &self,
-        scope: &AccessScope,
-        tenant_id: uuid::Uuid,
-        owner: &str,
-        name: &str,
-        repo_ids: &[i64],
-    ) -> Result<u64, DomainError> {
-        self.inner
-            .cache_size(scope, tenant_id, owner, name, repo_ids)
-            .await
-    }
-
-    async fn rate_limit(
-        &self,
-    ) -> Result<Vec<github_mirror::domain::ports::github::RateLimitQuota>, DomainError> {
-        self.inner.rate_limit().await
-    }
 }
 
 async fn queue_sync(service: &Arc<ConcreteService>) -> (Router, String) {
@@ -301,7 +258,7 @@ async fn the_pool_never_runs_more_syncs_at_once_than_it_is_allowed() {
     let service = common::service_with_github(
         common::inmem_db().await,
         "https://api.github.com",
-        Arc::clone(&github) as Arc<dyn GithubPort>,
+        Arc::clone(&github) as Arc<dyn ForgePort>,
     );
     let jobs = service
         .take_sync_receiver()
@@ -352,7 +309,7 @@ async fn a_cancelled_pool_waits_for_the_running_sync_and_records_it() {
     let service = common::service_with_github(
         common::inmem_db().await,
         "https://api.github.com",
-        Arc::clone(&github) as Arc<dyn GithubPort>,
+        Arc::clone(&github) as Arc<dyn ForgePort>,
     );
     let jobs = service
         .take_sync_receiver()

@@ -8,11 +8,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use github_mirror::domain::error::DomainError;
 use github_mirror::domain::ports::github::{
-    ActionsListing, CommitDetail, CommitListing, FetchOptions, ForceMode, GithubPort, IssueDetail,
+    ActionsListing, CommitDetail, CommitListing, FetchOptions, ForceMode, ForgePort, IssueDetail,
     IssueDetailWants, IssueListing, ListCursor, MetadataListing, PullDetail, PullListing, RepoRef,
 };
 use github_mirror::domain::repo::{RepoRecord, SessionStatus, WorkflowJobRecord};
-use toolkit_security::AccessScope;
 use uuid::Uuid;
 
 const OWNER: &str = "rust-lang";
@@ -23,7 +22,7 @@ const NAME: &str = "rust";
 struct NeverAnswers;
 
 #[async_trait]
-impl GithubPort for NeverAnswers {
+impl ForgePort for NeverAnswers {
     async fn fetch_repository_metadata(
         &self,
         _owner: &str,
@@ -113,43 +112,6 @@ impl GithubPort for NeverAnswers {
         _options: &FetchOptions,
     ) -> Result<Vec<WorkflowJobRecord>, DomainError> {
         unreachable!("discovery never finishes")
-    }
-
-    async fn clear_cache(
-        &self,
-        _scope: &AccessScope,
-        _tenant_id: uuid::Uuid,
-        _owner: &str,
-        _name: Option<&str>,
-        _repo_ids: &[i64],
-    ) -> Result<u64, DomainError> {
-        unreachable!("this test never clears the cache")
-    }
-
-    async fn expire_cache(
-        &self,
-        _scope: &AccessScope,
-        _tenant_id: uuid::Uuid,
-        _fetched_before: chrono::DateTime<chrono::Utc>,
-    ) -> Result<u64, DomainError> {
-        Ok(0)
-    }
-
-    async fn cache_size(
-        &self,
-        _scope: &AccessScope,
-        _tenant_id: uuid::Uuid,
-        _owner: &str,
-        _name: &str,
-        _repo_ids: &[i64],
-    ) -> Result<u64, DomainError> {
-        Ok(0)
-    }
-
-    async fn rate_limit(
-        &self,
-    ) -> Result<Vec<github_mirror::domain::ports::github::RateLimitQuota>, DomainError> {
-        Ok(Vec::new())
     }
 }
 

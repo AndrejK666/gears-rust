@@ -25,8 +25,9 @@ use super::task::{Entity, ExtractionTask, Family, NewTask, RunIdentity, TaskKind
 use super::verification::{CountGap, GapOutcome, pull_gaps};
 use super::worker::{Worker, WorkerContext};
 use crate::domain::error::DomainError;
+use crate::domain::forge::RepoOrigin;
 use crate::domain::ports::github::{
-    FetchOptions, GithubPort, IssueDetailWants, ListCursor, ListingCompleteness, RepoRef,
+    FetchOptions, ForgePort, IssueDetailWants, ListCursor, ListingCompleteness, RepoRef,
 };
 use crate::domain::repo::{
     CommitRecord, ContributorRecord, IssueRecord, PullRequestRecord, PullRequestRepository,
@@ -55,6 +56,8 @@ pub struct RunState {
     pub owner: String,
     pub name: String,
     pub options: FetchOptions,
+    /// The forge and API base URL written beside the repository row.
+    pub origin: RepoOrigin,
     repo_id: OnceLock<i64>,
     complete: Mutex<ListingCompleteness>,
     swept: Mutex<HashMap<Family, SweptEnd>>,
@@ -76,6 +79,7 @@ impl RunState {
         owner: &str,
         name: &str,
         options: FetchOptions,
+        origin: RepoOrigin,
     ) -> Self {
         Self {
             session_id,
@@ -84,6 +88,7 @@ impl RunState {
             owner: owner.to_owned(),
             name: name.to_owned(),
             options,
+            origin,
             repo_id: OnceLock::new(),
             complete: Mutex::new(ListingCompleteness::none()),
             swept: Mutex::new(HashMap::new()),
@@ -121,6 +126,7 @@ impl RunState {
     /// As [`Self::repo_id`]: the repository must have been discovered.
     pub fn repo_ref(&self) -> Result<RepoRef<'_>, DomainError> {
         Ok(RepoRef {
+            forge: self.options.forge,
             owner: &self.owner,
             name: &self.name,
             repo_id: self.repo_id()?,
@@ -228,7 +234,7 @@ impl RunState {
 /// The worker behind every task of one repository sync.
 #[domain_model]
 pub struct MirrorWorker {
-    github: Arc<dyn GithubPort>,
+    github: Arc<dyn ForgePort>,
     writer: Arc<dyn SyncWriter>,
     gate: Arc<ChangeGate>,
     watermark: Arc<SweepWatermark>,
@@ -240,7 +246,7 @@ pub struct MirrorWorker {
 impl MirrorWorker {
     #[must_use]
     pub fn new(
-        github: Arc<dyn GithubPort>,
+        github: Arc<dyn ForgePort>,
         writer: Arc<dyn SyncWriter>,
         gate: Arc<ChangeGate>,
         watermark: Arc<SweepWatermark>,
@@ -362,7 +368,7 @@ impl MirrorWorker {
             .await?;
         let stored = self
             .writer
-            .write_repository(&run.scope, run.tenant_id, repository)
+            .write_repository(&run.scope, run.tenant_id, repository, &run.origin)
             .await?;
         run.repo_id.set(stored.id).map_err(|_| {
             DomainError::internal("the repository was discovered twice in one sync")

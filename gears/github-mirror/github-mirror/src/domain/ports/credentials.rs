@@ -1,4 +1,4 @@
-//! The port a sync takes its GitHub client from when its request names a
+//! The port a sync takes its forge client from when its request names a
 //! credential (gears-rust#5970).
 
 use std::sync::Arc;
@@ -8,16 +8,16 @@ use github_mirror_sdk::CredentialRef;
 use toolkit_security::SecurityContext;
 
 use crate::domain::error::DomainError;
-use crate::domain::ports::github::GithubPort;
+use crate::domain::ports::github::ForgePort;
 
-/// GitHub clients keyed by the credential they read with.
+/// Forge clients keyed by the credential they read with (GitHub only, today).
 ///
 /// Every call reads the secret again, so a rotated token is picked up by the
 /// next sync. Two references that hold the same token share one client, and
 /// with it one rate-limit admission controller (ADR-0003): GitHub budgets
 /// per token, not per reference.
 #[async_trait]
-pub trait GithubCredentials: Send + Sync {
+pub trait ForgeCredentials: Send + Sync {
     /// The client that reads GitHub with the secret `reference` names, read
     /// from the credential store as `ctx`.
     ///
@@ -30,5 +30,5 @@ pub trait GithubCredentials: Send + Sync {
         &self,
         ctx: &SecurityContext,
         reference: &CredentialRef,
-    ) -> Result<Arc<dyn GithubPort>, DomainError>;
+    ) -> Result<Arc<dyn ForgePort>, DomainError>;
 }
