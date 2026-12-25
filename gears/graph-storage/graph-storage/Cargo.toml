@@ -43,6 +43,7 @@ remote-embedding-plugin = { workspace = true, optional = true }
 
 anyhow = { workspace = true }
 async-trait = { workspace = true }
+opentelemetry = { workspace = true, features = ["metrics"] }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 tracing = { workspace = true }
@@ -104,6 +105,8 @@ tokio = { workspace = true, features = ["rt-multi-thread", "macros", "test-util"
 # Docker and fails on them. Nothing in this gear's tests needs it:
 # `run_migrations_for_testing` is not behind it.
 toolkit-db = { workspace = true, features = ["pg", "sqlite"] }
+# Reads the pool gauges back in-process (`infra::pool_metrics`).
+opentelemetry_sdk = { workspace = true, features = ["metrics", "testing"] }
 # The real registry, seeded from this crate's inventory: one bad entry would stop
 # its startup, and the platform with it (`tests/types_registry.rs`).
 # Path-only on purpose: the registry is not a (transitive) normal dependency of
