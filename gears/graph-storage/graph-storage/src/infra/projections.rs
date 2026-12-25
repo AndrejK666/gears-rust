@@ -244,6 +244,23 @@ pub fn endpoint_pair_columns(query: Select<edge::Entity>) -> Select<edge::Entity
         .column(edge::Column::DstNodeId)
 }
 
+/// Which edge, and which two nodes it holds: a degree count read in chunks
+/// sees an edge between two chunks twice and counts it once by its id.
+#[derive(Debug, sea_orm::FromQueryResult)]
+pub struct IdentifiedEndpoints {
+    pub id: i64,
+    pub src_node_id: i64,
+    pub dst_node_id: i64,
+}
+
+pub fn identified_endpoints_columns(query: Select<edge::Entity>) -> Select<edge::Entity> {
+    query
+        .select_only()
+        .column(edge::Column::Id)
+        .column(edge::Column::SrcNodeId)
+        .column(edge::Column::DstNodeId)
+}
+
 /// What one hop needs of an edge: which edge, of which type, between which
 /// two nodes, and which of several same-typed relations it is (the
 /// discriminator). Read per hop for every live incident edge, so its payload

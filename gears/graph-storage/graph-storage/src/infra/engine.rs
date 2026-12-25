@@ -23,8 +23,8 @@ use tracing::warn;
 
 use crate::infra::logged;
 use crate::infra::projections::{
-    EdgeHop, EndpointPair, NodeIdent, TypeId, TypeName, edge_hop_columns, endpoint_pair_columns,
-    node_ident_columns, type_id_columns, type_name_columns,
+    EdgeHop, IdentifiedEndpoints, NodeIdent, TypeId, TypeName, edge_hop_columns,
+    identified_endpoints_columns, node_ident_columns, type_id_columns, type_name_columns,
 };
 use crate::infra::storage::entity::{edge, gts_type, node};
 use crate::infra::store::PgGraphStore;
@@ -34,6 +34,18 @@ use crate::infra::store::PgGraphStore;
 /// the caller and logged again at the edge, and a server's diagnostic is
 /// neither bounded nor free of control characters.
 const NO_CONNECTION: &str = "the database gave no connection; the reason is in the gear's log";
+
+/// The most ids one statement of a hop binds per list.
+///
+/// `PostgreSQL` takes at most 65 535 bind parameters per statement. A hop
+/// binds its frontier (twice under `Direction::Either`), and then every
+/// distinct endpoint of the edges it scanned -- up to twice
+/// `traversal_max_edges_scanned`, 200 002 by default. Bound as one list, a
+/// hop around a few hubs failed in the server before any budget applied, and
+/// the walk answered `unknown` instead of a truncated result. Each list is
+/// therefore bound in chunks of this size: two lists of it, plus the edge
+/// type and discriminator lists admission bounds, stay well inside the limit.
+const HOP_BIND_CHUNK: usize = 10_000;
 
 pub struct PgGraphEngine {
     store: Arc<PgGraphStore>,
@@ -187,6 +199,72 @@ struct Incidence {
     over_edge_budget: bool,
 }
 
+/// The live incident edges of the frontier, at most
+/// `max_edges_scanned` of them, and whether there were more.
+///
+/// The frontier is bound [`HOP_BIND_CHUNK`] ids per statement. Each chunk
+/// reads one row past what the budget has left, so "exactly the budget" and
+/// "more than the budget" stay distinguishable, and the scan stops at the
+/// first chunk that overflows. Under `Direction::Either` an edge whose two
+/// endpoints fall in different chunks is read once per chunk and kept once.
+/// Such a duplicate still takes a row of its chunk's read, so the overflow
+/// test can report a cut that a single statement would not have: the answer
+/// then says "partial" of a set that may be complete, never the reverse.
+async fn scan_incident_edges(
+    ctx: &StoreCtx<'_>,
+    runner: &impl DBRunner,
+    req: &ExpandRequest,
+    type_ids: Option<&Vec<i32>>,
+) -> Result<(Vec<EdgeHop>, bool), GraphEngineError> {
+    let max = req.budget.max_edges_scanned;
+    let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let mut rows: Vec<EdgeHop> = Vec::new();
+    let mut over_edge_budget = false;
+    for chunk in req.frontier.chunks(HOP_BIND_CHUNK) {
+        let remaining = max.saturating_sub(rows.len() as u64);
+        let mut incidence = Condition::any();
+        if matches!(req.direction, Direction::Outgoing | Direction::Either) {
+            incidence = incidence.add(edge::Column::SrcNodeId.is_in(chunk.to_vec()));
+        }
+        if matches!(req.direction, Direction::Incoming | Direction::Either) {
+            incidence = incidence.add(edge::Column::DstNodeId.is_in(chunk.to_vec()));
+        }
+        let mut select = edge::Entity::find()
+            .secure()
+            .scope_with(ctx.scope)
+            .filter(incidence)
+            .filter(Condition::all().add(edge::Column::DeletedAt.is_null()));
+        if let Some(ids) = type_ids {
+            select =
+                select.filter(Condition::all().add(edge::Column::GtsEdgeTypeId.is_in(ids.clone())));
+        }
+        // In the scan, not after it: an edge of another relation must not
+        // spend this hop's edge budget, nor reach a node that spends the
+        // walk's. `IN` never matches a NULL discriminator, which is the
+        // contract.
+        if let Some(discriminators) = &req.discriminators {
+            select = select.filter(
+                Condition::all().add(edge::Column::Discriminator.is_in(discriminators.clone())),
+            );
+        }
+        let page: Vec<EdgeHop> = select
+            .limit(remaining.saturating_add(1))
+            .project_all(runner, |query| {
+                edge_hop_columns(query).into_model::<EdgeHop>()
+            })
+            .await
+            .map_err(scope_error)?;
+        let read = page.len() as u64;
+        rows.extend(page.into_iter().filter(|e| seen.insert(e.edge_key.clone())));
+        if read > remaining {
+            over_edge_budget = true;
+            break;
+        }
+    }
+    rows.truncate(usize::try_from(max).unwrap_or(usize::MAX));
+    Ok((rows, over_edge_budget))
+}
+
 async fn live_edges(
     ctx: &StoreCtx<'_>,
     runner: &impl DBRunner,
@@ -194,49 +272,7 @@ async fn live_edges(
 ) -> Result<Incidence, GraphEngineError> {
     let type_ids = edge_type_ids(ctx, runner, req.edge_types.as_ref()).await?;
 
-    let mut incidence = Condition::any();
-    match req.direction {
-        Direction::Outgoing => {
-            incidence = incidence.add(edge::Column::SrcNodeId.is_in(req.frontier.clone()));
-        }
-        Direction::Incoming => {
-            incidence = incidence.add(edge::Column::DstNodeId.is_in(req.frontier.clone()));
-        }
-        Direction::Either => {
-            incidence = incidence
-                .add(edge::Column::SrcNodeId.is_in(req.frontier.clone()))
-                .add(edge::Column::DstNodeId.is_in(req.frontier.clone()));
-        }
-    }
-
-    let mut select = edge::Entity::find()
-        .secure()
-        .scope_with(ctx.scope)
-        .filter(incidence)
-        .filter(Condition::all().add(edge::Column::DeletedAt.is_null()));
-    if let Some(ids) = &type_ids {
-        select =
-            select.filter(Condition::all().add(edge::Column::GtsEdgeTypeId.is_in(ids.clone())));
-    }
-    // In the scan, not after it: an edge of another relation must not spend
-    // this hop's edge budget, nor reach a node that spends the walk's. `IN`
-    // never matches a NULL discriminator, which is the contract.
-    if let Some(discriminators) = &req.discriminators {
-        select = select.filter(
-            Condition::all().add(edge::Column::Discriminator.is_in(discriminators.clone())),
-        );
-    }
-    // One row past the budget, so the difference between "exactly the budget"
-    // and "more than the budget" is observable; the extra row is then dropped.
-    let mut rows: Vec<EdgeHop> = select
-        .limit(req.budget.max_edges_scanned.saturating_add(1))
-        .project_all(runner, |query| {
-            edge_hop_columns(query).into_model::<EdgeHop>()
-        })
-        .await
-        .map_err(scope_error)?;
-    let over_edge_budget = rows.len() as u64 > req.budget.max_edges_scanned;
-    rows.truncate(usize::try_from(req.budget.max_edges_scanned).unwrap_or(usize::MAX));
+    let (rows, over_edge_budget) = scan_incident_edges(ctx, runner, req, type_ids.as_ref()).await?;
     let rows_scanned = rows.len();
 
     // Endpoints the caller may not see are not reachable: a scoped node read
@@ -253,16 +289,20 @@ async fn live_edges(
     // payload and a 384-lane embedding per endpoint to build a map of two
     // small fields -- on the latency path, where the cost scales with how wide
     // the tenant's payloads happen to be rather than with the work.
-    let visible: Vec<NodeIdent> = node::Entity::find()
-        .secure()
-        .scope_with(ctx.scope)
-        .filter(Condition::all().add(node::Column::Id.is_in(endpoint_ids)))
-        .filter(Condition::all().add(node::Column::DeletedAt.is_null()))
-        .project_all(runner, |query| {
-            node_ident_columns(query).into_model::<NodeIdent>()
-        })
-        .await
-        .map_err(scope_error)?;
+    let mut visible: Vec<NodeIdent> = Vec::with_capacity(endpoint_ids.len());
+    for chunk in endpoint_ids.chunks(HOP_BIND_CHUNK) {
+        let found = node::Entity::find()
+            .secure()
+            .scope_with(ctx.scope)
+            .filter(Condition::all().add(node::Column::Id.is_in(chunk.to_vec())))
+            .filter(Condition::all().add(node::Column::DeletedAt.is_null()))
+            .project_all(runner, |query| {
+                node_ident_columns(query).into_model::<NodeIdent>()
+            })
+            .await
+            .map_err(scope_error)?;
+        visible.extend(found);
+    }
     let keys: std::collections::BTreeMap<i64, String> =
         visible.into_iter().map(|n| (n.id, n.node_key)).collect();
 
@@ -365,21 +405,34 @@ async fn degrees_of(
     if budget == 0 {
         return Ok((vec![0; reached.len()], true));
     }
-    let incidence = Condition::any()
-        .add(edge::Column::SrcNodeId.is_in(reached.to_vec()))
-        .add(edge::Column::DstNodeId.is_in(reached.to_vec()));
-    let mut rows = edge::Entity::find()
-        .secure()
-        .scope_with(ctx.scope)
-        .filter(incidence)
-        .filter(Condition::all().add(edge::Column::DeletedAt.is_null()))
-        .limit(budget.saturating_add(1))
-        .project_all(runner, |query| {
-            endpoint_pair_columns(query).into_model::<EndpointPair>()
-        })
-        .await
-        .map_err(scope_error)?;
-    let over_budget = rows.len() as u64 > budget;
+    // In chunks for the reason the incidence scan is (`HOP_BIND_CHUNK`); an
+    // edge between two chunks is read twice and counted once, by its id.
+    let mut seen: std::collections::BTreeSet<i64> = std::collections::BTreeSet::new();
+    let mut rows: Vec<IdentifiedEndpoints> = Vec::new();
+    let mut over_budget = false;
+    for chunk in reached.chunks(HOP_BIND_CHUNK) {
+        let remaining = budget.saturating_sub(rows.len() as u64);
+        let incidence = Condition::any()
+            .add(edge::Column::SrcNodeId.is_in(chunk.to_vec()))
+            .add(edge::Column::DstNodeId.is_in(chunk.to_vec()));
+        let page = edge::Entity::find()
+            .secure()
+            .scope_with(ctx.scope)
+            .filter(incidence)
+            .filter(Condition::all().add(edge::Column::DeletedAt.is_null()))
+            .limit(remaining.saturating_add(1))
+            .project_all(runner, |query| {
+                identified_endpoints_columns(query).into_model::<IdentifiedEndpoints>()
+            })
+            .await
+            .map_err(scope_error)?;
+        let read = page.len() as u64;
+        rows.extend(page.into_iter().filter(|e| seen.insert(e.id)));
+        if read > remaining {
+            over_budget = true;
+            break;
+        }
+    }
     rows.truncate(usize::try_from(budget).unwrap_or(usize::MAX));
 
     let mut incident: std::collections::BTreeMap<i64, u32> = std::collections::BTreeMap::new();

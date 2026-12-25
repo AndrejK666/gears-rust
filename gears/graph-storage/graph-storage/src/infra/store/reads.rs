@@ -174,18 +174,27 @@ pub async fn resolve_node_ids(
         return Ok(Vec::new());
     }
     let conn = store.db().conn().map_err(|error| map_db_error(&error))?;
-    let rows = node::Entity::find()
-        .secure()
-        .scope_with(ctx.scope)
-        .filter(Condition::all().add(node::Column::NodeKey.is_in(keys.to_vec())))
-        .filter(Condition::all().add(node::Column::DeletedAt.is_null()))
-        .project_all(&conn, |query| {
-            node_ident_columns(query).into_model::<NodeIdent>()
-        })
-        .await
-        .map_err(map_scope_err)?;
-    Ok(rows.into_iter().map(|r| (r.node_key, r.id)).collect())
+    let mut resolved = Vec::with_capacity(keys.len());
+    for chunk in keys.chunks(RESOLVE_CHUNK) {
+        let rows = node::Entity::find()
+            .secure()
+            .scope_with(ctx.scope)
+            .filter(Condition::all().add(node::Column::NodeKey.is_in(chunk.to_vec())))
+            .filter(Condition::all().add(node::Column::DeletedAt.is_null()))
+            .project_all(&conn, |query| {
+                node_ident_columns(query).into_model::<NodeIdent>()
+            })
+            .await
+            .map_err(map_scope_err)?;
+        resolved.extend(rows.into_iter().map(|r| (r.node_key, r.id)));
+    }
+    Ok(resolved)
 }
+
+/// How many keys one statement of [`resolve_node_ids`] binds: `PostgreSQL`
+/// takes at most 65 535 bind parameters, and the port does not bound how
+/// many keys a caller resolves.
+const RESOLVE_CHUNK: usize = 10_000;
 
 /// What the store holds of each key's vector, index-aligned with `keys`.
 ///
